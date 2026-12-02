@@ -10,6 +10,7 @@ import { generateFolderSummaries } from "../generators/folderSummaryGenerator.js
 import { buildRepositoryIndex, saveRepositoryIndex } from "../knowledge/indexer.js";
 import { buildAndSaveVectorStore } from "../knowledge/searchEngine.js";
 import { VectorStore } from "../knowledge/vectorStore.js";
+import { SemanticCache } from "../knowledge/semanticCache.js";
 
 /** Generate all static documentation from one ProjectModel. */
 export async function generateDocs(projectModel, outputDir, options = {}) {
@@ -48,6 +49,7 @@ export async function generateDocs(projectModel, outputDir, options = {}) {
 export async function generateKnowledge(projectModel, outputDir) {
     const chunks = buildRepositoryIndex(projectModel);
     await saveRepositoryIndex(chunks, outputDir);
+    await new SemanticCache({ projectName: projectModel.projectName, outputDir }).purgeStale();
     await buildAndSaveVectorStore(chunks, outputDir, projectModel.projectName);
     return chunks;
 }

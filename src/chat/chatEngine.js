@@ -1,6 +1,6 @@
 import readline from "readline";
 import chalk from "chalk";
-import { streamRAGAnswer } from "./ragChain.js";
+import { streamCachedRAGAnswer } from "./cachedRag.js";
 export { isArchitectureQuery, getArchitectureContext, getDataFlowContext, buildRAGPrompt } from "./contextHelpers.js";
 
 /**
@@ -10,14 +10,18 @@ export { isArchitectureQuery, getArchitectureContext, getDataFlowContext, buildR
  * @param {string} outputDir
  * @returns {Promise<string>}
  */
-export async function askRepository(query, outputDir = "output") {
+export async function askRepository(query, outputDir = "output", options = {}) {
     console.log(chalk.cyan("🤖 Faro AI is thinking...\n"));
     console.log(chalk.green("--- Repository Assistant Response ---"));
 
-    const stream = await streamRAGAnswer(query, outputDir);
+    let cacheMeta = null;
+    const stream = streamCachedRAGAnswer(query, outputDir, [], { ...options, onMeta: meta => { cacheMeta = meta; } });
     let fullAnswer = "";
-    
     for await (const chunk of stream) {
+        if (cacheMeta?.cached) {
+            console.log(chalk.yellow(`⚡ Served from semantic cache (similarity ${cacheMeta.similarity.toFixed(2)}, matched: "${cacheMeta.matchedQuestion}")`));
+            cacheMeta = null;
+        }
         process.stdout.write(chunk);
         fullAnswer += chunk;
     }
@@ -32,7 +36,7 @@ export async function askRepository(query, outputDir = "output") {
  * @param {string} outputDir
  * @returns {Promise<void>}
  */
-export async function startInteractiveChat(outputDir = "output") {
+export async function startInteractiveChat(outputDir = "output", options = {}) {
 
     console.log(chalk.bold.cyan("\n======================================================="));
     console.log(chalk.bold.cyan(" 🤖 Welcome to Faro Repository Intelligence Chat"));
@@ -71,11 +75,16 @@ export async function startInteractiveChat(outputDir = "output") {
 
         try {
             process.stdout.write(chalk.cyan("  Thinking...\n"));
-            const stream = await streamRAGAnswer(input, outputDir, conversationHistory);
+            let cacheMeta = null;
+            const stream = streamCachedRAGAnswer(input, outputDir, conversationHistory, { ...options, onMeta: meta => { cacheMeta = meta; } });
 
             console.log(chalk.green("\n🤖 Assistant:"));
             let reply = "";
             for await (const chunk of stream) {
+                if (cacheMeta?.cached) {
+                    console.log(chalk.yellow(`⚡ Served from semantic cache (similarity ${cacheMeta.similarity.toFixed(2)}, matched: "${cacheMeta.matchedQuestion}")`));
+                    cacheMeta = null;
+                }
                 process.stdout.write(chunk);
                 reply += chunk;
             }

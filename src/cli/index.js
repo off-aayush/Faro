@@ -7,6 +7,7 @@ import { searchRepository, displaySearchResults } from "../knowledge/searchEngin
 import { askRepository, startInteractiveChat } from "../chat/chatEngine.js";
 import { executeAgentTask } from "../agent/agentEngine.js";
 import chalk from "chalk";
+import { createSemanticCacheForOutput } from "../knowledge/semanticCache.js";
 
 export async function startCLI() {
     const program = new Command();
@@ -76,14 +77,36 @@ export async function startCLI() {
         .command("chat [query]")
         .description("Ask the Faro AI assistant about your codebase. Omit query for interactive REPL mode.")
         .option("-o, --output <outputDir>", "Path to output directory containing qdrant_meta.json", "output")
+        .option("--no-cache", "Bypass semantic answer caching")
         .action(async (query, options) => {
             if (query) {
                 // Single-shot mode
-                await askRepository(query, options.output);
+                await askRepository(query, options.output, { noCache: options.cache === false });
             } else {
                 // Interactive REPL mode
-                await startInteractiveChat(options.output);
+                await startInteractiveChat(options.output, { noCache: options.cache === false });
             }
+        });
+
+    const cache = program.command("cache").description("Manage semantic chat answer cache");
+    cache.command("stats").description("Show semantic cache statistics")
+        .option("-o, --output <outputDir>", "Output directory containing cache metadata", "output")
+        .action(async options => {
+            const stats = await (await createSemanticCacheForOutput(options.output)).stats();
+            const store = await createSemanticCacheForOutput(options.output);
+            console.log(chalk.cyan(`Collection: ${store.collectionName}`));
+            console.log(chalk.cyan(`Entries: ${stats.entries}`));
+            console.log(chalk.cyan(`Hits: ${stats.hits}`));
+            console.log(chalk.cyan(`Misses: ${stats.misses}`));
+            console.log(chalk.cyan(`Hit rate: ${(stats.hitRate * 100).toFixed(1)}%`));
+            console.log(chalk.cyan(`Threshold: ${stats.threshold}`));
+            console.log(chalk.cyan(`TTL: ${stats.ttlHours} hours`));
+        });
+    cache.command("clear").description("Clear semantic chat answer cache")
+        .option("-o, --output <outputDir>", "Output directory containing cache metadata", "output")
+        .action(async options => {
+            await (await createSemanticCacheForOutput(options.output)).clear();
+            console.log(chalk.green("Semantic cache cleared."));
         });
 
     program

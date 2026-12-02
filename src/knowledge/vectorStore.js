@@ -3,15 +3,7 @@ import path from "path";
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { VECTOR_DIMENSION } from "./embeddingGenerator.js";
 import chalk from "chalk";
-
-function fnv1a(value) {
-    let hash = 0xcbf29ce484222325n;
-    for (const byte of Buffer.from(value, "utf8")) {
-        hash ^= BigInt(byte);
-        hash = BigInt.asUintN(64, hash * 0x100000001b3n);
-    }
-    return hash;
-}
+import { fnv1a } from "../core/hash.js";
 
 /**
  * Vector Store for storing and querying code chunk embeddings using Qdrant.
