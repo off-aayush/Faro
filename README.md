@@ -14,6 +14,8 @@ docker compose up -d
 node src/index.js generate ./
 node src/index.js search "dependency graph"
 node src/index.js chat
+node src/index.js chat "How are embeddings generated?" --no-cache
+node src/index.js cache stats
 ```
 
 Documentation and graphs still generate if the Google key or Qdrant is unavailable. Search and chat require the knowledge layer; chat also requires the Groq key. See [GetStarted.md](GetStarted.md) for setup and command details.
@@ -58,7 +60,12 @@ reindex <projectPath> [--ai]
 status
 search <query> [-o outputDir] [-k topK]
 chat [query] [-o outputDir]
+chat [query] --no-cache [-o outputDir]
+cache stats [-o outputDir]
+cache clear [-o outputDir]
 agent <taskType> [targetFile] [-o outputDir]
 ```
+
+Standalone chat answers are cached semantically in a separate per-project Qdrant collection. Follow-up turns with history bypass caching. Configure `SEMANTIC_CACHE_ENABLED=true`, `SEMANTIC_CACHE_THRESHOLD=0.92`, and `SEMANTIC_CACHE_TTL_HOURS=168` in `.env`; `FARO_DEBUG=1` logs hit/miss decisions. Use `--no-cache` to bypass a chat request, `faro cache stats` to see counts and hit rate, and `faro cache clear` to empty the answer cache. Cache failures do not interrupt chat.
 
 Agent task types are `refactor`, `test`, `readme`, `review`, `impact`, and `quality`. Generated files go to `output/` by default. The local `qdrant_meta.json` records which Qdrant collection contains the knowledge layer.

@@ -28,6 +28,9 @@ src/
   knowledge/vectorStore.js       Qdrant query/upsert, deterministic point IDs
   knowledge/searchEngine.js      Embedding batches and semantic search
   knowledge/langchainRetriever.js Custom BaseRetriever for Faro's Qdrant payload
+  knowledge/semanticCache.js  Fail-open semantic answer cache in a separate Qdrant collection
+  core/hash.js                 Shared stable FNV-1a identifier helper
+  chat/cachedRag.js            Cache wrapper around the unchanged LCEL RAG chain
   chat/contextHelpers.js         Architecture and data-flow context, legacy prompt helper
   chat/ragChain.js               LangChain LCEL RAG chain
   chat/chatEngine.js             Single question and history-aware REPL
@@ -67,6 +70,9 @@ search <query>
   -> Qdrant query() -> top-K chunks
 
 chat [query]
+  standalone question -> Gemini RETRIEVAL_QUERY embedding -> semantic cache lookup
+    hit -> return cached answer; miss -> run existing RAG and store completed answer
+  REPL follow-up turns bypass cache while history is present
   custom BaseRetriever -> Qdrant query() -> chunk Documents
   -> architecture and dependency context -> ChatPromptTemplate
   -> prior user/assistant turns (REPL) + current question
@@ -102,6 +108,9 @@ node src/index.js reindex <projectPath> [--ai]
 node src/index.js status
 node src/index.js search "<query>" [-o outputDir] [-k topK]
 node src/index.js chat [query] [-o outputDir]
+node src/index.js chat [query] --no-cache [-o outputDir]
+node src/index.js cache stats [-o outputDir]
+node src/index.js cache clear [-o outputDir]
 node src/index.js agent <taskType> [targetFile] [-o outputDir]
 ```
 
@@ -125,6 +134,8 @@ Omitting `query` starts the chat REPL. The command names and arguments are uncha
 
 `GOOGLE_API_KEY` enables embeddings and semantic search. `GROQ_API_KEY` enables chat, agent tasks, and `--ai` summaries. `QDRANT_URL` defaults to `http://localhost:6333`. LangSmith tracing variables are optional.
 
+Semantic chat caching uses `SEMANTIC_CACHE_ENABLED=true`, `SEMANTIC_CACHE_THRESHOLD=0.92`, and `SEMANTIC_CACHE_TTL_HOURS=168` by default. `FARO_DEBUG=1` logs cache decisions. Use `--no-cache` to bypass a chat call.
+
 ## 7. Known Limitations
 
 - Chat history is in memory and is lost when the CLI exits.
@@ -140,6 +151,7 @@ Omitting `query` starts the chat REPL. The command names and arguments are uncha
 - Analyzers mutate one FileModel, while the loader supplies the valid project file list to import analysis.
 - Documentation generation works without external services. Knowledge generation is conditional on Gemini credentials and Qdrant availability.
 - `createGroqClient()` and `GROQ_MODEL` centralize Groq SDK configuration.
+- Semantic answers use a separate per-project Qdrant collection rather than Redis, reusing the existing vector service and avoiding another service/dependency. Only standalone turns are cached; turns with conversation history bypass the cache. SHA-256 fingerprints of `repository_index.json` invalidate old answers after reindex, and all cache operations fail open so unavailable Qdrant does not break chat.
 - Generated artifacts go to `output/` by default.
 
 ## 9. Development Status
@@ -150,6 +162,7 @@ Omitting `query` starts the chat REPL. The command names and arguments are uncha
 | 1 | Gemini embeddings and Qdrant | ✅ Complete |
 | 2 | LangChain LCEL RAG | ✅ Complete |
 | Stabilization | Correctness, configuration, scanner and analyzer repairs | ✅ Complete |
+| Semantic Cache | Standalone semantic answer cache and management commands | ✅ Complete |
 | 3 | LangGraph agentic workflow | Not started |
 | 4 | MCP server | Not started |
 | 5 | Web API and frontend | Not started |
@@ -163,3 +176,4 @@ Omitting `query` starts the chat REPL. The command names and arguments are uncha
 | 2026-09-29 | 2 | LCEL RAG and custom Qdrant retriever |
 | 2026-10-18 | Stabilization | Split docs/knowledge stages; corrected embeddings, IDs, collection lifecycle, chat history, parser/scanner/import/React analysis, and setup guidance. |
 | 2026-10-20 | Dependency visualisation | Replaced the static dependency Mermaid graph with a self-contained interactive Cytoscape.js and dagre HTML artifact; retained Mermaid for class diagrams. |
+| 2026-12-03 | Semantic Cache | Added project-scoped Qdrant answer caching, chat bypass controls, stats/clear commands, fingerprint invalidation, and fail-open behavior. |
