@@ -1,7 +1,8 @@
 import { BaseRetriever } from "@langchain/core/retrievers";
 import { Document } from "@langchain/core/documents";
 import { generateEmbedding } from "./embeddingGenerator.js";
-import { QdrantClient } from "@qdrant/js-client-rest";
+import { VectorStore } from "./vectorStore.js";
+import { getSearchMode } from "./searchConfig.js";
 
 /**
  * Custom LangChain retriever that queries Qdrant directly and correctly maps
@@ -15,47 +16,43 @@ class FaroQdrantRetriever extends BaseRetriever {
 
     constructor(options = {}) {
         super();
-        const url = process.env.QDRANT_URL || "http://localhost:6333";
-        this.client = new QdrantClient({ url });
-        this.collectionName = options.collectionName || "faro_vectors";
+        if (!options.collectionName) throw new Error("A project collection name is required for retrieval.");
+        this.collectionName = options.collectionName;
+        this.store = new VectorStore();
+        this.store.collectionName = this.collectionName;
         this.topK = options.topK ?? 5;
         this.filter = options.filter ?? null;
         this.minScore = options.minScore ?? 0.01;
+        this.mode = options.mode || getSearchMode();
     }
 
     async _getRelevantDocuments(query) {
         const queryVector = await generateEmbedding(query, 3, "RETRIEVAL_QUERY");
 
-        const queryParams = {
-            query: queryVector,
-            limit: this.topK,
-            score_threshold: this.minScore,
-            with_payload: true,
-        };
-        if (this.filter) {
-            queryParams.filter = this.filter;
-        }
+        const results = await this.store.search(queryVector, this.topK, {
+            mode: this.mode, queryText: query, minScore: this.minScore, filter: this.filter,
+        });
 
-        const results = await this.client.query(this.collectionName, queryParams);
-
-        return results.points.map((hit) => {
-            const chunk = hit.payload?.chunk ?? hit.payload ?? {};
+        return results.map((hit) => {
+            const chunk = hit.chunk ?? {};
             return new Document({
                 pageContent: chunk.content ?? "",
                 metadata: {
                     chunk,
                     score: hit.score,
-                    id: hit.id,
+                    id: chunk.id,
                 },
             });
         });
     }
 }
 
+/** Build Faro's Qdrant-backed LangChain retriever. */
 export function buildFaroRetriever(options = {}) {
     return new FaroQdrantRetriever(options);
 }
 
+/** Build Faro's retriever with a Qdrant payload filter. */
 export function buildFaroRetrieverWithFilter(filter, options = {}) {
     return new FaroQdrantRetriever({ ...options, filter });
 }
