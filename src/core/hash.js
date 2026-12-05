@@ -7,3 +7,13 @@ export function fnv1a(value) {
     }
     return hash;
 }
+
+/** Compute a stable unsigned 32-bit FNV-1a hash for sparse term indices. */
+export function fnv1a32(value) {
+    let hash = 0x811c9dc5;
+    for (const byte of Buffer.from(value, "utf8")) {
+        hash ^= byte;
+        hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash >>> 0;
+}

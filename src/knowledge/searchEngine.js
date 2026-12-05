@@ -1,6 +1,8 @@
 import chalk from "chalk";
 import { generateEmbedding, EmbeddingError } from "./embeddingGenerator.js";
 import { VectorStore } from "./vectorStore.js";
+import { buildSparseText, encodeDocument, computeAvgDocLen } from "./sparseEncoder.js";
+import { getSearchMode } from "./searchConfig.js";
 
 /**
  * Embed chunks, skip individual embedding errors, and save Qdrant metadata.
@@ -14,6 +16,8 @@ export async function buildAndSaveVectorStore(chunks, outputDir, projectName) {
     const store = new VectorStore(projectName);
     const BATCH_SIZE = 20;
     const DELAY_MS = 1500; // stay well under 100 RPM
+    const avgDocLen = computeAvgDocLen(chunks);
+    store.avgDocLen = avgDocLen;
     let skipped = 0;
     let embedded = 0;
 
@@ -24,7 +28,8 @@ export async function buildAndSaveVectorStore(chunks, outputDir, projectName) {
             batch.map(async (chunk) => {
                 try {
                     const vector = await generateEmbedding(chunk.content);
-                    await store.add(chunk, vector);
+                    const sparse = encodeDocument(buildSparseText(chunk), { avgDocLen });
+                    await store.add(chunk, vector, sparse);
                     embedded++;
                 } catch (error) {
                     if (!(error instanceof EmbeddingError)) throw error;
@@ -58,20 +63,22 @@ export async function buildAndSaveVectorStore(chunks, outputDir, projectName) {
  * @param {string} query - Natural language or code search term
  * @param {string} outputDir - Directory containing qdrant_meta.json
  * @param {number} topK - Maximum number of results to return
+ * @param {{mode?: 'hybrid'|'dense'|'sparse', minScore?: number, filter?: Object}} options
  * @returns {Promise<Array<{ score: number, chunk: Object }>>}
  */
-export async function searchRepository(query, outputDir = "output", topK = 5) {
+export async function searchRepository(query, outputDir = "output", topK = 5, options = {}) {
     const store = new VectorStore();
     const loaded = await store.load(outputDir);
 
     if (!loaded) {
         console.error(chalk.red(`\nVector store not found or Qdrant collection missing.`));
-        console.log(chalk.yellow("  Run 'node src/index.js generate <projectPath>' with GOOGLE_API_KEY and Qdrant available.\n"));
+            console.log(chalk.yellow("  Run 'node src/index.js reindex <projectPath>' to rebuild or initialize the Qdrant index.\n"));
         return [];
     }
 
     const queryVector = await generateEmbedding(query, 3, 'RETRIEVAL_QUERY');
-    const results = await store.search(queryVector, topK);
+    const mode = options.mode ? getSearchMode({ SEARCH_MODE: options.mode, FARO_DEBUG: process.env.FARO_DEBUG }) : getSearchMode();
+    const results = await store.search(queryVector, topK, { ...options, mode, queryText: query });
 
     return results;
 }
@@ -92,6 +99,9 @@ export function displaySearchResults(query, results) {
 
     results.forEach((res, idx) => {
         const { score, chunk } = res;
+        if (res.mode !== "dense") {
+            console.log(chalk.green(`#${idx + 1} score ${score.toFixed(4)} [${res.mode}] ${chunk.type.toUpperCase()}: ${chunk.id}`));
+        } else {
         const confidencePct = Math.round(score * 100);
 
         let headerColor = chalk.green;
@@ -99,6 +109,7 @@ export function displaySearchResults(query, results) {
         if (confidencePct < 20) headerColor = chalk.dim;
 
         console.log(headerColor(`[${idx + 1}] ${chunk.type.toUpperCase()}: ${chunk.id} (Relevance: ${confidencePct}%)`));
+        }
         console.log(chalk.dim(`    File: ${chunk.filePath}`));
 
         if (chunk.loc) {

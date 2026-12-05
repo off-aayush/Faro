@@ -8,6 +8,10 @@ import { askRepository, startInteractiveChat } from "../chat/chatEngine.js";
 import { executeAgentTask } from "../agent/agentEngine.js";
 import chalk from "chalk";
 import { createSemanticCacheForOutput } from "../knowledge/semanticCache.js";
+import { getSearchMode } from "../knowledge/searchConfig.js";
+import fs from "fs-extra";
+import { runEvaluation } from "../knowledge/evaluate.js";
+import { LegacyCollectionError } from "../knowledge/vectorStore.js";
 
 export async function startCLI() {
     const program = new Command();
@@ -23,7 +27,11 @@ export async function startCLI() {
         .option("--ai", "Generate AI narrative summaries using Groq (requires GROQ_API_KEY)")
         .action(async (projectPath, options) => {
             const project = await loadProject(projectPath);
-            await generateDocumentation(project, "output", options);
+            try { await generateDocumentation(project, "output", options); }
+            catch (error) {
+                if (!(error instanceof LegacyCollectionError)) throw error;
+                console.error(chalk.yellow(error.message));
+            }
         });
         
     program
@@ -38,7 +46,11 @@ export async function startCLI() {
                 const exists = await store.client.collectionExists(store.collectionName);
                 if (exists.exists) await store.client.deleteCollection(store.collectionName);
             }
-            await generateDocumentation(project, "output", options);
+            try { await generateDocumentation(project, "output", options); }
+            catch (error) {
+                if (!(error instanceof LegacyCollectionError)) throw error;
+                console.error(chalk.yellow(error.message));
+            }
         });
         
     program
@@ -54,7 +66,14 @@ export async function startCLI() {
                     console.log(chalk.green(`Qdrant Status: Connected`));
                     console.log(chalk.cyan(`Collection Name: ${store.collectionName}`));
                     console.log(chalk.cyan(`Points Count: ${info.points_count}`));
-                    console.log(chalk.cyan(`Vector Dimension: ${info.config.params.vectors.size}`));
+                    console.log(chalk.cyan(`Vector Dimension: ${info.config.params.vectors.dense.size}`));
+                    const metadata = await fs.readJson("output/qdrant_meta.json");
+                    const vectorNames = Object.keys(info.config.params.vectors ?? {});
+                    const sparseNames = Object.keys(info.config.params.sparse_vectors ?? {});
+                    console.log(chalk.cyan(`Schema Version: ${metadata.schemaVersion ?? "legacy"}`));
+                    console.log(chalk.cyan(`Vector Names: ${[...vectorNames, ...sparseNames].join(", ")}`));
+                    console.log(chalk.cyan(`Indexed Vectors: ${info.points_count * (vectorNames.length + sparseNames.length)}`));
+                    console.log(chalk.cyan(`BM25 Average Document Length: ${metadata.bm25?.avgDocLen ?? "unknown"}`));
                 } catch(err) {
                     console.log(chalk.red(`Failed to fetch Qdrant collection info: ${err.message}`));
                 }
@@ -68,9 +87,18 @@ export async function startCLI() {
         .description("Perform semantic vector search over the repository knowledge store")
         .option("-o, --output <outputDir>", "Path to output directory containing qdrant_meta.json", "output")
         .option("-k, --top <topK>", "Number of top search results to return", "5")
+        .option("-m, --mode <mode>", "Retrieval mode: hybrid, dense, or sparse", getSearchMode())
         .action(async (query, options) => {
-            const results = await searchRepository(query, options.output, parseInt(options.top, 10));
+            const results = await searchRepository(query, options.output, parseInt(options.top, 10), { mode: options.mode });
             displaySearchResults(query, results);
+        });
+
+    program.command("eval").description("Evaluate dense, sparse, and hybrid retrieval")
+        .option("-o, --output <outputDir>", "Output directory containing the Qdrant index", "output")
+        .option("-k, --top <topK>", "Recall and MRR cutoff", "5")
+        .action(async options => {
+            try { await runEvaluation(options.output, parseInt(options.top, 10)); }
+            catch (error) { console.error(chalk.red(error.message)); }
         });
 
     program
