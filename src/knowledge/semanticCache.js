@@ -5,6 +5,8 @@ import chalk from "chalk";
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { VECTOR_DIMENSION } from "./embeddingGenerator.js";
 import { fnv1a } from "../core/hash.js";
+import { TOKENIZER_VERSION } from "./sparseEncoder.js";
+import { getSearchMode } from "./searchConfig.js";
 
 const DEFAULT_THRESHOLD = 0.92;
 const DEFAULT_TTL_HOURS = 168;
@@ -74,13 +76,15 @@ export class SemanticCache {
     /** Read and memoize the SHA-256 repository-index fingerprint. */
     async fingerprint(force = false) {
         const filePath = path.resolve(this.outputDir, "repository_index.json");
-        if (!force && fingerprintMemo.has(filePath)) return fingerprintMemo.get(filePath);
+        const signature = `schema2|${getSearchMode()}|tok${TOKENIZER_VERSION}`;
+        const memoKey = `${filePath}|${signature}`;
+        if (!force && fingerprintMemo.has(memoKey)) return fingerprintMemo.get(memoKey);
         try {
-            const digest = crypto.createHash("sha256").update(await fs.readFile(filePath)).digest("hex");
-            fingerprintMemo.set(filePath, digest);
+            const digest = crypto.createHash("sha256").update(await fs.readFile(filePath)).update(signature).digest("hex");
+            fingerprintMemo.set(memoKey, digest);
             return digest;
         } catch {
-            fingerprintMemo.delete(filePath);
+            fingerprintMemo.delete(memoKey);
             return null;
         }
     }
