@@ -25,8 +25,10 @@ src/
   knowledge/chunker.js           Typed semantic chunks
   knowledge/indexer.js           One repository_index.json per generation
   knowledge/embeddingGenerator.js Gemini REST embeddings and EmbeddingError
+  knowledge/sparseEncoder.js    Code-aware tokenization and client-side BM25 vectors
   knowledge/vectorStore.js       Qdrant query/upsert, deterministic point IDs
   knowledge/searchEngine.js      Embedding batches and semantic search
+  knowledge/evaluate.js          Dense/sparse/hybrid golden-set evaluation
   knowledge/langchainRetriever.js Custom BaseRetriever for Faro's Qdrant payload
   knowledge/semanticCache.js  Fail-open semantic answer cache in a separate Qdrant collection
   core/hash.js                 Shared stable FNV-1a identifier helper
@@ -57,23 +59,26 @@ generate <projectPath>
     -> ARCHITECTURE.md -> folder summaries
   generateKnowledge(projectModel, outputDir) [when GOOGLE_API_KEY and Qdrant are available]
     buildRepositoryIndex() once -> repository_index.json
-    -> embed chunks via Gemini -> skip EmbeddingError chunks
-    -> abort when failures exceed 20% -> Qdrant upsert
-    -> qdrant_meta.json { collectionName, totalPoints, timestamp }
+    -> compute average sparse document length
+    -> dense Gemini embedding + sparse BM25 encoding per chunk
+    -> skip EmbeddingError chunks -> abort when failures exceed 20%
+    -> named dense + bm25 Qdrant upsert
+    -> qdrant_meta.json { collectionName, schemaVersion, bm25, totalPoints }
 ```
 
 Qdrant collection names are `faro_vectors_<projectname>` with lowercase letters, numbers, and underscores. Each point ID is a stable FNV-1a hash of `chunk.id` reduced to a safe integer. Repeating generate overwrites the same logical points. `reindex <projectPath>` deletes that project's collection, then runs the full generate pipeline. `status` reads local metadata and reports the verified collection's point count and vector dimension.
 
 ```text
 search <query>
-  qdrant_meta.json -> verify collection -> Gemini RETRIEVAL_QUERY embedding
-  -> Qdrant query() -> top-K chunks
+  qdrant_meta.json -> verify schema v2 -> Gemini query embedding + sparse query encoding
+  -> dense, sparse, or hybrid Qdrant query(); hybrid prefetches both then fuses with RRF
+  -> top-K chunks
 
 chat [query]
   standalone question -> Gemini RETRIEVAL_QUERY embedding -> semantic cache lookup
     hit -> return cached answer; miss -> run existing RAG and store completed answer
   REPL follow-up turns bypass cache while history is present
-  custom BaseRetriever -> Qdrant query() -> chunk Documents
+  custom BaseRetriever -> VectorStore.search() using configured retrieval mode -> chunk Documents
   -> architecture and dependency context -> ChatPromptTemplate
   -> prior user/assistant turns (REPL) + current question
   -> ChatGroq via LangChain LCEL -> streamed answer
@@ -107,6 +112,8 @@ node src/index.js generate <projectPath> [--ai]
 node src/index.js reindex <projectPath> [--ai]
 node src/index.js status
 node src/index.js search "<query>" [-o outputDir] [-k topK]
+node src/index.js search "<query>" -m hybrid|dense|sparse
+node src/index.js eval [-o outputDir] [-k topK]
 node src/index.js chat [query] [-o outputDir]
 node src/index.js chat [query] --no-cache [-o outputDir]
 node src/index.js cache stats [-o outputDir]
@@ -127,7 +134,7 @@ Omitting `query` starts the chat REPL. The command names and arguments are uncha
 | Interactive graph rendering | Cytoscape.js 3.28.1 | Loaded from CDN in generated `dependencies.html`; no npm dependency |
 | Hierarchical graph layout | dagre 0.8.5, cytoscape-dagre 2.5.0 | Loaded from CDN; left-to-right dependency layout |
 | Embeddings | Google Gemini `gemini-embedding-001` via REST (v1beta) | 768-dimensional normalized vectors |
-| Vector database | @qdrant/js-client-rest, Qdrant | `query()` API, project collections, deterministic IDs |
+| Vector database | @qdrant/js-client-rest, Qdrant >=1.10 | Query API, named dense/sparse vectors, project collections, deterministic IDs |
 | LLM | `openai/gpt-oss-20b` via Groq SDK | `GROQ_MODEL` constant in `groqClient.js` |
 | RAG | LangChain LCEL, @langchain/groq, custom BaseRetriever | Faro payload mapping and prompt history |
 | Environment | dotenv | `.env` loaded by CLI pipeline |
@@ -136,10 +143,13 @@ Omitting `query` starts the chat REPL. The command names and arguments are uncha
 
 Semantic chat caching uses `SEMANTIC_CACHE_ENABLED=true`, `SEMANTIC_CACHE_THRESHOLD=0.92`, and `SEMANTIC_CACHE_TTL_HOURS=168` by default. `FARO_DEBUG=1` logs cache decisions. Use `--no-cache` to bypass a chat call.
 
+`SEARCH_MODE` selects `hybrid`, `dense`, or `sparse` and defaults to `hybrid`. Qdrant 1.10 or newer is required for Query API fusion; update with `docker compose pull` and check the server version with `curl http://localhost:6333/` (or `docker compose exec qdrant ...` for deployment-specific inspection). After upgrading an existing index to schema v2, run `faro reindex <projectPath>`.
+
 ## 7. Known Limitations
 
 - Chat history is in memory and is lost when the CLI exits.
-- No automated test suite is configured in `package.json`.
+- Automated unit tests use Node's built-in `node:test`; live Qdrant checks are skipped with a message when the server is unreachable.
+- Hybrid RRF scores are rank-fusion values, not cosine percentages; compare scores only within a retrieval mode.
 - The interface is CLI-only.
 - Resolved: the static, unreadable dependency graph was replaced with an interactive Cytoscape.js visualisation with dagre layout, search, focus highlighting, metrics, and dependency navigation.
 - Resolved in stabilization: duplicate index build, chat/RAG circular dependency, zero-vector corruption, unused chat history, inconsistent collection naming, and limited source extensions.
@@ -152,6 +162,7 @@ Semantic chat caching uses `SEMANTIC_CACHE_ENABLED=true`, `SEMANTIC_CACHE_THRESH
 - Documentation generation works without external services. Knowledge generation is conditional on Gemini credentials and Qdrant availability.
 - `createGroqClient()` and `GROQ_MODEL` centralize Groq SDK configuration.
 - Semantic answers use a separate per-project Qdrant collection rather than Redis, reusing the existing vector service and avoiding another service/dependency. Only standalone turns are cached; turns with conversation history bypass the cache. SHA-256 fingerprints of `repository_index.json` invalidate old answers after reindex, and all cache operations fail open so unavailable Qdrant does not break chat.
+- Sparse code-aware tokenization runs client-side rather than relying on Qdrant's BM25 document model, allowing identifier-aware splits and full-identifier tokens. Named dense and BM25 vectors share one project collection. Search and chat use one `VectorStore.search()` path; hybrid retrieval uses server-side RRF. RRF scores are rank-based and are not cosine similarities. The semantic-cache fingerprint includes schema, retrieval mode, and tokenizer version so cached answers do not survive retrieval-setting changes.
 - Generated artifacts go to `output/` by default.
 
 ## 9. Development Status
@@ -163,6 +174,7 @@ Semantic chat caching uses `SEMANTIC_CACHE_ENABLED=true`, `SEMANTIC_CACHE_THRESH
 | 2 | LangChain LCEL RAG | ✅ Complete |
 | Stabilization | Correctness, configuration, scanner and analyzer repairs | ✅ Complete |
 | Semantic Cache | Standalone semantic answer cache and management commands | ✅ Complete |
+| Hybrid Search | Dense + client BM25 sparse vectors with RRF and evaluation harness | ✅ Complete |
 | 3 | LangGraph agentic workflow | Not started |
 | 4 | MCP server | Not started |
 | 5 | Web API and frontend | Not started |
@@ -177,3 +189,4 @@ Semantic chat caching uses `SEMANTIC_CACHE_ENABLED=true`, `SEMANTIC_CACHE_THRESH
 | 2026-10-18 | Stabilization | Split docs/knowledge stages; corrected embeddings, IDs, collection lifecycle, chat history, parser/scanner/import/React analysis, and setup guidance. |
 | 2026-10-20 | Dependency visualisation | Replaced the static dependency Mermaid graph with a self-contained interactive Cytoscape.js and dagre HTML artifact; retained Mermaid for class diagrams. |
 | 2026-12-03 | Semantic Cache | Added project-scoped Qdrant answer caching, chat bypass controls, stats/clear commands, fingerprint invalidation, and fail-open behavior. |
+| 2026-12-04 | Hybrid Search | Added code-aware BM25 sparse vectors, named-vector schema v2, RRF retrieval, mode selection, and a golden-query evaluation command. |

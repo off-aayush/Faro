@@ -21,6 +21,8 @@ Faro scans JavaScript and TypeScript repositories to produce Markdown documentat
 
    Semantic chat caching is enabled by default. Set `SEMANTIC_CACHE_THRESHOLD` (default `0.92`) or `SEMANTIC_CACHE_TTL_HOURS` (default `168`) as needed. Use `SEMANTIC_CACHE_ENABLED=false` to disable it and `FARO_DEBUG=1` to log cache decisions.
 
+   Search and chat use hybrid retrieval by default. Set `SEARCH_MODE=dense` or `SEARCH_MODE=sparse` to select one retrieval method.
+
 4. Start Qdrant:
 
    ```bash
@@ -44,6 +46,8 @@ node src/index.js generate <projectPath> [--ai]
 node src/index.js reindex <projectPath> [--ai]
 node src/index.js status
 node src/index.js search "dependency graph" [-o outputDir] [-k topK]
+node src/index.js search "buildAndSaveVectorStore" --mode sparse
+node src/index.js eval [-o outputDir] [-k topK]
 node src/index.js chat "How is the dependency graph built?" [-o outputDir]
 node src/index.js chat [-o outputDir]
 node src/index.js chat "<question>" --no-cache
@@ -54,7 +58,11 @@ node src/index.js agent <taskType> [targetFile] [-o outputDir]
 
 `reindex` removes the project's existing Qdrant collection and rebuilds it. `status` shows the collection name, point count, and vector dimension. Interactive `chat` keeps recent user and assistant turns for the session.
 
+Hybrid search needs Qdrant 1.10 or newer for its Query API. Pull a current image with `docker compose pull`, check the running server version at `http://localhost:6333/`, then run `node src/index.js reindex <projectPath>` to rebuild the named dense and BM25 vectors. The old collection schema is not compatible with hybrid search.
+
 Standalone chat answers use a separate per-project Qdrant cache collection. Turns with conversation history bypass the cache. Use `chat --no-cache` for a one-off bypass, `cache stats` to inspect entries and hit rate, and `cache clear` to remove cached answers. Cache operations fail open when Qdrant is unavailable.
+
+`eval` runs Faro's golden query set against dense, sparse, and hybrid modes, prints Recall@K and MRR metrics, and writes `output/eval_results.json`.
 
 ## Generated artifacts
 
